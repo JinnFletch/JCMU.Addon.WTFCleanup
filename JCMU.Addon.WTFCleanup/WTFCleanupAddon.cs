@@ -32,11 +32,10 @@ public class WtfCleanupAddon : IJcmuAddon
                 context.HostServices.UI.WriteLine($"\nExecuting Profile: [{profile.Name}]", ConsoleColor.Green);
 
                 var runner = new StatelessRunner();
-                var gitDiagnostics = new GitDiagnostics(runner, profile);
                 var deletionEngine = new DeletionEngine(context.HostServices.UI, context.HostServices.Logger, context.TargetDirectory);
                 var processManager = new ProcessManager(context.HostServices.UI, profile);
                 var lockOrchestrator = new LockResolutionOrchestrator(context.HostServices.UI, processManager, deletionEngine);
-                var traversalEngine = new TraversalEngine(profile, gitDiagnostics, deletionEngine);
+                var traversalEngine = new TraversalEngine(profile, deletionEngine);
 
                 bool requiresReTraversal;
                 do
@@ -59,23 +58,9 @@ public class WtfCleanupAddon : IJcmuAddon
                 }
                 while (requiresReTraversal && !context.Token.IsCancellationRequested);
 
-                // 3. Finalization
-                FlushGitMaintenanceWarnings(context.HostServices.UI, gitDiagnostics);
-
                 context.HostServices.Logger.LogInfo($"WTFCleanup execution concluded for profile [{profile.Name}].");
 
                 return Maybe.Some(context.Token.IsCancellationRequested ? -1 : 5);
             }).ConfigureAwait(false);
-    }
-
-    private static void FlushGitMaintenanceWarnings(IHostUI ui, GitDiagnostics diagnostics)
-    {
-        if (diagnostics.MaintenanceMessages.Count == 0) return;
-
-        ui.WriteLine("\n[Git Maintenance Warnings]", ConsoleColor.Red);
-        foreach (var msg in diagnostics.MaintenanceMessages)
-        {
-            ui.WriteLine($"  - {msg}", ConsoleColor.Red);
-        }
     }
 }

@@ -82,18 +82,42 @@ internal class ProfileOrchestrator(IHostServices services, ProfileStorageService
             from del in wizard.PromptForListAsync("DeleteList", "Folders to be targeted.", defaultCfg.DeleteList)
             from stop in wizard.PromptForListAsync("StopList", "Processes permitted to be killed.", defaultCfg.StopList)
             from blk in wizard.PromptForListAsync("TraversalBlacklist", "Folders to completely ignore.", defaultCfg.TraversalBlacklist)
-            from trnk in wizard.PromptForStringAsync("GitTrunkName", "The expected default branch.", defaultCfg.GitTrunkName)
-            from proj in wizard.PromptForStringAsync("GitProjectIdentifier", "File identifier for a project root.", defaultCfg.GitProjectIdentifier)
-            select new WtfProfile(name, del, stop, blk, trnk, proj)
+            select new WtfProfile(name, del, stop, blk)
         ).ConfigureAwait(false);
 
-        return await newProfileResult.BindAsync(async p =>
+        return await newProfileResult.BindAsync(async (WtfProfile p) =>
         {
             profiles.Add(p);
             return await storage.SaveProfilesAsync(profiles)
-                .TapAsync(async x => services.UI.WriteLine($"\nProfile '{p.Name}' created successfully!", ConsoleColor.Green))
+                .TapAsync(x =>
+                {
+                    services.UI.WriteLine($"\nProfile '{p.Name}' created successfully!", ConsoleColor.Green);
+                    return Task.CompletedTask;
+                })
                 .ConfigureAwait(false);
         }).ConfigureAwait(false);
+    }
+
+    private void PrintEditMenu(WtfProfile p)
+    {
+        services.UI.WriteLine($"\nProfile: {p.Name}", ConsoleColor.Cyan);
+        services.UI.WriteLine("Select a number to edit.", ConsoleColor.White);
+        services.UI.WriteLine($"1. Name: {p.Name}");
+        services.UI.WriteLine($"2. DeleteList: {JsonSerializer.Serialize(p.DeleteList)}");
+        services.UI.WriteLine($"3. StopList: {JsonSerializer.Serialize(p.StopList)}");
+        services.UI.WriteLine($"4. TraversalBlacklist: {JsonSerializer.Serialize(p.TraversalBlacklist)}");
+    }
+
+    private Task<Maybe<WtfProfile>> ExecuteEditChoiceAsync(string choice, WtfProfile p)
+    {
+        return choice switch
+        {
+            "1" => wizard.PromptForStringAsync("Name", "", p.Name).MapAsync(v => p with { Name = v }),
+            "2" => wizard.PromptForListAsync("DeleteList", "", p.DeleteList).MapAsync(v => p with { DeleteList = v }),
+            "3" => wizard.PromptForListAsync("StopList", "", p.StopList).MapAsync(v => p with { StopList = v }),
+            "4" => wizard.PromptForListAsync("TraversalBlacklist", "", p.TraversalBlacklist).MapAsync(v => p with { TraversalBlacklist = v }),
+            _ => Task.FromResult(Maybe.None<WtfProfile>("Invalid selection."))
+        };
     }
 
     private Task<Maybe> DeleteProfileAsync(List<WtfProfile> profiles, string cmd)
@@ -139,31 +163,5 @@ internal class ProfileOrchestrator(IHostServices services, ProfileStorageService
                 .BindAsync(_ => Task.FromResult(Maybe.SUCCESS)) // Downcast back to valueless Maybe
                 .ConfigureAwait(false);
         });
-    }
-
-    private void PrintEditMenu(WtfProfile p)
-    {
-        services.UI.WriteLine($"\nProfile: {p.Name}", ConsoleColor.Cyan);
-        services.UI.WriteLine("Select a number to edit.", ConsoleColor.White);
-        services.UI.WriteLine($"1. Name: {p.Name}");
-        services.UI.WriteLine($"2. DeleteList: {JsonSerializer.Serialize(p.DeleteList)}");
-        services.UI.WriteLine($"3. StopList: {JsonSerializer.Serialize(p.StopList)}");
-        services.UI.WriteLine($"4. TraversalBlacklist: {JsonSerializer.Serialize(p.TraversalBlacklist)}");
-        services.UI.WriteLine($"5. GitTrunkName: {p.GitTrunkName}");
-        services.UI.WriteLine($"6. GitProjectIdentifier: {p.GitProjectIdentifier}");
-    }
-
-    private Task<Maybe<WtfProfile>> ExecuteEditChoiceAsync(string choice, WtfProfile p)
-    {
-        return choice switch
-        {
-            "1" => wizard.PromptForStringAsync("Name", "", p.Name).MapAsync(v => p with { Name = v }),
-            "2" => wizard.PromptForListAsync("DeleteList", "", p.DeleteList).MapAsync(v => p with { DeleteList = v }),
-            "3" => wizard.PromptForListAsync("StopList", "", p.StopList).MapAsync(v => p with { StopList = v }),
-            "4" => wizard.PromptForListAsync("TraversalBlacklist", "", p.TraversalBlacklist).MapAsync(v => p with { TraversalBlacklist = v }),
-            "5" => wizard.PromptForStringAsync("GitTrunkName", "", p.GitTrunkName).MapAsync(v => p with { GitTrunkName = v }),
-            "6" => wizard.PromptForStringAsync("GitProjectIdentifier", "", p.GitProjectIdentifier).MapAsync(v => p with { GitProjectIdentifier = v }),
-            _ => Task.FromResult(Maybe.None<WtfProfile>("Invalid selection."))
-        };
     }
 }

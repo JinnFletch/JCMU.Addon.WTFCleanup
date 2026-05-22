@@ -9,13 +9,11 @@ internal class ProfileStorageService(IAddonSettings settings)
     private const string ProfilesKey = "WTFCleanup.Profiles";
 
     public static WtfProfile GetDefaultProfile() => new WtfProfile(
-        Name: "Default",
-        DeleteList: ["bin", "obj", "node_modules", "TestResults", "packages"],
-        StopList: ["msbuild", "dotnet", "vbc", "csc", "node", "devenv"],
-        TraversalBlacklist: [".git", ".svn", ".idea"],
-        GitTrunkName: "main",
-        GitProjectIdentifier: "*.sln;*.csproj;*.slnx"
-    );
+            Name: "Default",
+            DeleteList: ["bin", "obj", ".vs", "packages", "TestResults", "dist", "node_modules", "bower_components"],
+            StopList: ["msbuild", "dotnet", "vbc", "csc", "node", "devenv", "ServiceHub.TestWindowStoreHost", "ServiceHub.RoslynCodeAnalysisService", "ServiceHub.Host.CLR.x64"],
+            TraversalBlacklist: [".git", ".svn", ".idea"]
+        );
 
     /// <summary>
     /// Loads the profiles from the host. Guarantees the list is never empty and 'Default' is always index 0.

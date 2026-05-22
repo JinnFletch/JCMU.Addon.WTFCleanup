@@ -5,7 +5,6 @@ namespace JinnDev.JCMU.Addon.WTFCleanup.Services;
 
 internal class TraversalEngine(
     WtfProfile config,
-    GitDiagnostics gitDiagnostics,
     DeletionEngine deletionEngine)
 {
     /// <summary>
@@ -16,9 +15,6 @@ internal class TraversalEngine(
     public async Task ManageFolderAsync(string currentPath, CancellationToken token)
     {
         if (token.IsCancellationRequested) return;
-
-        // Note: The diagnostic engine maintains its own HashSet to prevent running on child folders.
-        await gitDiagnostics.RunDiagnosticsAsync(currentPath, token).ConfigureAwait(false);
 
         // Get subdirectories gracefully, bypassing the node entirely if access is denied.
         var subDirs = Maybe.Try<string[]>(() => Directory.GetDirectories(currentPath)).Match(x => x, _ => []);
