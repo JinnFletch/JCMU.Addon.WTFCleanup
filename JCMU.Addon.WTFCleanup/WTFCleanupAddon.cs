@@ -34,7 +34,7 @@ public class WtfCleanupAddon : IJcmuAddon
                 var runner = new StatelessRunner();
                 var deletionEngine = new DeletionEngine(context.HostServices.UI, context.HostServices.Logger, context.TargetDirectory);
                 var processManager = new ProcessManager(context.HostServices.UI, profile);
-                var lockOrchestrator = new LockResolutionOrchestrator(context.HostServices.UI, processManager, deletionEngine);
+                var lockOrchestrator = new LockResolutionOrchestrator(context.HostServices, processManager, deletionEngine);
                 var traversalEngine = new TraversalEngine(profile, deletionEngine);
 
                 bool requiresReTraversal;

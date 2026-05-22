@@ -1,23 +1,21 @@
-﻿using JinnDev.JCMU.SDK.Interfaces;
+﻿using System.Diagnostics;
+using JinnDev.JCMU.SDK.Interfaces;
 using JinnDev.Utilities.Monad;
 
 namespace JinnDev.JCMU.Addon.WTFCleanup.Services;
 
 internal class LockResolutionOrchestrator(
-    IHostUI ui,
+    IHostServices services,
     ProcessManager processManager,
     DeletionEngine deletionEngine)
 {
-    /// <summary>
-    /// Processes all trapped Error 32 locks. Attempts automated kills first, then falls back to interactive polling.
-    /// </summary>
     public async Task ResolveLocksAsync(CancellationToken token)
     {
         if (deletionEngine.LockedFiles.Count == 0 || token.IsCancellationRequested) return;
 
-        ui.WriteLine($"\nEncountered {deletionEngine.LockedFiles.Count} File Locks. Attempting resolution...", ConsoleColor.Yellow);
+        services.UI.WriteLine($"\nEncountered {deletionEngine.LockedFiles.Count} File Locks. Attempting resolution...", ConsoleColor.Yellow);
 
-        await AttemptAutomatedKillsAsync().ConfigureAwait(false);
+        await AttemptKillsAsync(token).ConfigureAwait(false);
 
         if (deletionEngine.LockedFiles.Count > 0)
         {
@@ -25,29 +23,22 @@ internal class LockResolutionOrchestrator(
         }
     }
 
-    private async Task AttemptAutomatedKillsAsync()
+    private async Task AttemptKillsAsync(CancellationToken token)
     {
         try
         {
-            // Map PIDs and validate against the whitelist
-            foreach (var file in deletionEngine.LockedFiles.ToList()) // ToList to avoid concurrent modification
+            foreach (var file in deletionEngine.LockedFiles.ToList())
             {
-                processManager.TryMapAndValidateLock(file);
+                processManager.MapFileLocks(file);
             }
 
-            // Execute resilient kills on authorized processes
-            foreach (var process in processManager.LockedProcessMap.Keys.ToList())
+            // 1. Auto-Kill authorized processes
+            await ExecuteKillsAsync(processManager.LockedProcessMap).ConfigureAwait(false);
+
+            // 2. Nuclear Prompt for unauthorized processes
+            if (processManager.UnauthorizedProcessMap.Count > 0 && !token.IsCancellationRequested)
             {
-                var killResult = await processManager.TryKillProcessAsync(process).ConfigureAwait(false);
-                if (killResult.HasValue)
-                {
-                    // Process died. Immediately try to delete the files it was holding.
-                    var associatedFiles = processManager.LockedProcessMap[process];
-                    foreach (var file in associatedFiles)
-                    {
-                        TryDeleteFile(file);
-                    }
-                }
+                await PromptForNuclearDestructionAsync(token).ConfigureAwait(false);
             }
         }
         finally
@@ -56,45 +47,103 @@ internal class LockResolutionOrchestrator(
         }
     }
 
-    private async Task WaitForFilesToClearAsync(CancellationToken token)
+    private async Task PromptForNuclearDestructionAsync(CancellationToken token)
     {
-        ui.WriteLine("\n[ACTION REQUIRED] The following files are locked by unauthorized processes.", ConsoleColor.White);
-        foreach (var file in deletionEngine.LockedFiles)
+        services.UI.WriteLine("\n[WARNING] Files are held by UNAUTHORIZED processes.", ConsoleColor.Red);
+
+        bool nukeAll = false;
+        var processesToNuke = new Dictionary<Process, List<string>>();
+
+        foreach (var kvp in processManager.UnauthorizedProcessMap)
         {
-            ui.WriteLine($"  -> {deletionEngine.FormatPath(file)}", ConsoleColor.Yellow);
+            if (token.IsCancellationRequested) break;
+
+            var process = kvp.Key;
+            string pName = Maybe.Try<string>(() => process.ProcessName).Match(x => x, x => "Unknown");
+
+            if (nukeAll)
+            {
+                processesToNuke.Add(process, kvp.Value);
+                continue;
+            }
+
+            var response = await services.PromptUserAsync($"[{pName}] is preventing deletion. Destroy it? (y/n/all)").ConfigureAwait(false);
+
+            await response.TapAsync(ans =>
+            {
+                string choice = ans.Trim().ToLower();
+                if (choice == "all")
+                {
+                    nukeAll = true;
+                    processesToNuke.Add(process, kvp.Value);
+                }
+                else if (choice == "y" || choice == "yes")
+                {
+                    processesToNuke.Add(process, kvp.Value);
+                }
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
         }
 
-        ui.WriteLine("\nManually close the locking applications to continue, or press CTRL+C to abort cleanup.", ConsoleColor.White);
+        if (processesToNuke.Count > 0)
+        {
+            await ExecuteKillsAsync(processesToNuke).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ExecuteKillsAsync(Dictionary<Process, List<string>> processMap)
+    {
+        foreach (var process in processMap.Keys.ToList())
+        {
+            var killResult = await processManager.TryKillProcessAsync(process).ConfigureAwait(false);
+
+            // MapAsync only executes if killResult succeeded. 
+            // We use it as a pipeline step to trigger the deletions without breaking Monad chain.
+            killResult.Bind(_ =>
+            {
+                foreach (var file in processMap[process])
+                {
+                    Maybe.Try(() => File.Delete(file))
+                        .Tap(x =>
+                        {
+                            deletionEngine.LockedFiles.Remove(file);
+                            services.UI.WriteLine($"\nLock Released & Deleted: {deletionEngine.FormatPath(file)}", ConsoleColor.Green);
+                        });
+                }
+                return Maybe.Some(true);
+            });
+        }
+    }
+
+    private async Task WaitForFilesToClearAsync(CancellationToken token)
+    {
+        if (token.IsCancellationRequested || deletionEngine.LockedFiles.Count == 0) return;
+
+        services.UI.WriteLine("\n[ACTION REQUIRED] Manually close any remaining applications to continue, or press CTRL+C to abort.", ConsoleColor.White);
 
         while (deletionEngine.LockedFiles.Count > 0 && !token.IsCancellationRequested)
         {
-            // Iterate backwards to safely remove items during traversal without shifting indexes.
             for (int i = deletionEngine.LockedFiles.Count - 1; i >= 0; i--)
             {
-                TryDeleteFile(deletionEngine.LockedFiles[i]);
+                string file = deletionEngine.LockedFiles[i];
+                Maybe.Try(() => File.Delete(file))
+                    .Tap(x =>
+                    {
+                        deletionEngine.LockedFiles.Remove(file);
+                        services.UI.WriteLine($"\nLock Released & Deleted: {deletionEngine.FormatPath(file)}", ConsoleColor.Green);
+                    });
             }
 
             if (deletionEngine.LockedFiles.Count > 0 && !token.IsCancellationRequested)
             {
-                ui.Write(".", ConsoleColor.DarkGray);
-                // TryAsync gracefully swallows the TaskCanceledException if CTRL+C is pressed during the delay.
+                services.UI.Write(".", ConsoleColor.DarkGray);
                 await Maybe.TryAsync(() => Task.Delay(2000, token)).ConfigureAwait(false);
             }
         }
 
         if (token.IsCancellationRequested)
         {
-            ui.WriteLine("\n\nCleanup aborted by user.", ConsoleColor.Yellow);
+            services.UI.WriteLine("\n\nCleanup aborted by user.", ConsoleColor.Yellow);
         }
-    }
-
-    private void TryDeleteFile(string filePath)
-    {
-        Maybe.Try(() => File.Delete(filePath))
-            .Tap(_ =>
-            {
-                deletionEngine.LockedFiles.Remove(filePath);
-                ui.WriteLine($"\nLock Released & Deleted: {deletionEngine.FormatPath(filePath)}", ConsoleColor.Green);
-            });
     }
 }

@@ -9,63 +9,41 @@ internal class ProcessManager(IHostUI ui, WtfProfile config)
 {
     private readonly HashSet<int> _blacklistedPids = [];
 
-    // Maps a live Process handle to the list of file paths it is locking
     public Dictionary<Process, List<string>> LockedProcessMap { get; } = [];
+    public Dictionary<Process, List<string>> UnauthorizedProcessMap { get; } = [];
 
-    /// <summary>
-    /// Identifies processes locking the file and maps them. 
-    /// Returns Some(true) if fully authorized and mapped, Some(false) if unauthorized/blacklisted.
-    /// </summary>
-    public Maybe<bool> TryMapAndValidateLock(string filePath)
+    public void MapFileLocks(string filePath)
     {
-        return RestartManagerInterop.GetLockingProcessIds(filePath)
-            .Bind(pids =>
+        RestartManagerInterop.GetLockingProcessIds(filePath)
+            .Tap(pids =>
             {
-                if (pids.Count == 0) return Maybe.Some(false);
-
-                var currentProcesses = new List<Process>();
-
                 foreach (var pid in pids)
                 {
-                    if (_blacklistedPids.Contains(pid)) return Maybe.Some(false);
+                    if (_blacklistedPids.Contains(pid)) continue;
 
-                    // Try to bind live process; if it throws (died naturally), it skips the Tap.
                     Maybe.Try<Process>(() => Process.GetProcessById(pid))
-                        .Tap(p => currentProcesses.Add(p));
+                        .Tap(p => EvaluateAndStoreProcess(p, filePath));
                 }
+            });
+    }
 
-                if (currentProcesses.Count == 0) return Maybe.Some(true); // All died organically
+    private void EvaluateAndStoreProcess(Process p, string filePath)
+    {
+        string pName = Maybe.Try<string>(() => p.ProcessName).Match(x => x, _ => string.Empty);
+        bool isAuthorized = config.StopList.Any(s => s.Equals(pName, StringComparison.OrdinalIgnoreCase));
 
-                bool isAuthorized = currentProcesses.All(p =>
-                {
-                    string pName = Maybe.Try<string>(() => p.ProcessName).Match(x => x, _ => string.Empty);
-                    return config.StopList.Any(s => s.Equals(pName, StringComparison.OrdinalIgnoreCase));
-                });
+        var targetMap = isAuthorized ? LockedProcessMap : UnauthorizedProcessMap;
 
-                if (!isAuthorized)
-                {
-                    currentProcesses.ForEach(p => p.Dispose());
-                    return Maybe.Some(false);
-                }
-
-                // Authorized: Map them, disposing duplicates to prevent handle leaks.
-                foreach (var p in currentProcesses)
-                {
-                    var existing = LockedProcessMap.Keys.FirstOrDefault(k => k.Id == p.Id);
-                    if (existing != null)
-                    {
-                        LockedProcessMap[existing].Add(filePath);
-                        p.Dispose();
-                    }
-                    else
-                    {
-                        LockedProcessMap.Add(p, [filePath]);
-                    }
-                }
-
-                return Maybe.Some(true);
-            })
-            .OrElse(_ => false); // If GetLockingProcessIds failed completely, fallback to false.
+        var existing = targetMap.Keys.FirstOrDefault(k => k.Id == p.Id);
+        if (existing != null)
+        {
+            targetMap[existing].Add(filePath);
+            p.Dispose();
+        }
+        else
+        {
+            targetMap.Add(p, [filePath]);
+        }
     }
 
     /// <summary>
@@ -117,10 +95,11 @@ internal class ProcessManager(IHostUI ui, WtfProfile config)
     /// </summary>
     public void DisposeHandles()
     {
-        foreach (var process in LockedProcessMap.Keys)
+        foreach (var process in LockedProcessMap.Keys.Concat(UnauthorizedProcessMap.Keys))
         {
             Maybe.Try(() => process.Dispose()); // Catch and swallow disposal errors natively
         }
         LockedProcessMap.Clear();
+        UnauthorizedProcessMap.Clear();
     }
 }

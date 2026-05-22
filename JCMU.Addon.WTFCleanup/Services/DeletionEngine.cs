@@ -5,7 +5,6 @@ namespace JinnDev.JCMU.Addon.WTFCleanup.Services;
 
 internal class DeletionEngine(IHostUI ui, IPluginLogger logger, string basePath)
 {
-    // Caches files that threw Error 32 (In Use) during granular deletion.
     public List<string> LockedFiles { get; } = [];
 
     /// <summary>
@@ -20,6 +19,7 @@ internal class DeletionEngine(IHostUI ui, IPluginLogger logger, string basePath)
             if (attributes.HasFlag(FileAttributes.ReparsePoint))
             {
                 // Delete the link itself, never recursive.
+                File.SetAttributes(directoryPath, FileAttributes.Normal); // Strip ReadOnly if present on link
                 Directory.Delete(directoryPath, false);
                 ui.WriteLine($"Unlinked Junction: {FormatPath(directoryPath)}", ConsoleColor.Green);
                 return true;
@@ -37,16 +37,9 @@ internal class DeletionEngine(IHostUI ui, IPluginLogger logger, string basePath)
             .Tap(_ => ui.WriteLine($"Deleted: {FormatPath(directoryPath)}", ConsoleColor.Green))
             .TapNone(err =>
             {
-                if (err.Exception is IOException ioEx && (ioEx.HResult & 0x0000FFFF) == 32)
-                {
-                    // File is in use. Fallback to granular walking to trap the specific file.
-                    GranularDeleteFiles(directoryPath);
-                }
-                else if (err.Exception is UnauthorizedAccessException)
-                {
-                    // Complete privilege boundary failure. Do not push to LockedFiles, just skip it.
-                    logger.LogError($"Permission Denied. Bypassing: {directoryPath}");
-                }
+                // Whether it's Error 32 (Lock) or UnauthorizedAccessException (Read-Only),
+                // we fall back to granular deletion to either trap the lock or strip the attributes.
+                GranularDeleteFiles(directoryPath);
             });
     }
 
@@ -59,14 +52,18 @@ internal class DeletionEngine(IHostUI ui, IPluginLogger logger, string basePath)
         {
             foreach (var file in Directory.EnumerateFiles(directoryPath))
             {
-                Maybe.Try(() => File.Delete(file))
-                    .TapNone(err =>
+                Maybe.Try(() =>
+                {
+                    File.SetAttributes(file, FileAttributes.Normal); // Brute force strip Read-Only / Hidden
+                    File.Delete(file);
+                })
+                .TapNone(err =>
+                {
+                    if (err.Exception is IOException ioEx && (ioEx.HResult & 0x0000FFFF) == 32)
                     {
-                        if (err.Exception is IOException ioEx && (ioEx.HResult & 0x0000FFFF) == 32)
-                        {
-                            LockedFiles.Add(file);
-                        }
-                    });
+                        LockedFiles.Add(file);
+                    }
+                });
             }
 
             foreach (var subDir in Directory.EnumerateDirectories(directoryPath))
@@ -77,16 +74,27 @@ internal class DeletionEngine(IHostUI ui, IPluginLogger logger, string basePath)
 
                 // Attempt to clean up the now-empty subfolder. 
                 // If it fails (because a LockedFile remains inside it), swallow it. The lock loop will handle it later.
-                Maybe.Try(() => Directory.Delete(subDir, false));
+                Maybe.Try(() =>
+                {
+                    // Strip directory attributes just in case
+                    var dirInfo = new DirectoryInfo(subDir);
+                    dirInfo.Attributes = FileAttributes.Normal;
+                    Directory.Delete(subDir, false);
+                });
             }
 
             // Attempt to clean up the root folder.
-            Maybe.Try(() => Directory.Delete(directoryPath, false));
+            Maybe.Try(() =>
+            {
+                var dirInfo = new DirectoryInfo(directoryPath);
+                dirInfo.Attributes = FileAttributes.Normal;
+                Directory.Delete(directoryPath, false);
+            });
         })
         .TapNone(err =>
         {
             if (err.Exception is UnauthorizedAccessException)
-                logger.LogError($"Permission Denied during granular walk: {directoryPath}");
+                logger.LogError($"Absolute Permission Denied (Not Read-Only) on: {directoryPath}");
         });
     }
 
