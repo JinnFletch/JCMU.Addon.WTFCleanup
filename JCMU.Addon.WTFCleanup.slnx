@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="readme.md" />
+  </Folder>
+  <Project Path="JCMU.Addon.WTFCleanup.Testbed/JCMU.Addon.WTFCleanup.Testbed.csproj" Id="ff08a998-823b-494a-a3f2-e25287db2b51" />
+  <Project Path="JCMU.Addon.WTFCleanup/JCMU.Addon.WTFCleanup.csproj" />
+</Solution>

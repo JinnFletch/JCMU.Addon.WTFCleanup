@@ -1,0 +1,14 @@
+{
+  "AddonId": "JCMU.Addon.WTFCleanup",
+  "DisplayName": "Workspace Temporary File Cleanup",
+  "Author": "JinnDev",
+  "Version": "1.0.0",
+  "Menu": {
+    "MenuItemName": "WTFCleanup",
+    "IconPath": "imageres.dll,-89",
+    "Ordinal": 0,
+    "Category": "Cleanup...",
+    "RunInBackground": false,
+    "SubItems": null
+  }
+}
